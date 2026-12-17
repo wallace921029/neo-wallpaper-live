@@ -46,7 +46,7 @@ mkdir -p "$XDG_DATA_HOME/applications"; cp "$REPO/data/neowallpaperlive-renderer
 
 ENABLED="['$UUID']"
 # The glass scenario needs the real Ubuntu Dock next to us.
-[[ "$SCENARIO" == "glass" ]] && ENABLED="['$UUID', 'ubuntu-dock@ubuntu.com']"
+[[ "$SCENARIO" == glass* ]] && ENABLED="['$UUID', 'ubuntu-dock@ubuntu.com']"
 gsettings set org.gnome.shell enabled-extensions "$ENABLED"
 gsettings set org.gnome.shell disabled-extensions "[]"
 gsettings set org.gnome.shell disable-user-extensions false
@@ -54,7 +54,9 @@ gsettings set org.gnome.desktop.session idle-delay 0
 gsettings --schemadir "$EXT_DIR/schemas" reset-recursively "$SCHEMA"
 # The dock's settings live in the harness's keyfile between runs; glass changes
 # and restores them, so every glass run must start from the dock's defaults.
-[[ "$SCENARIO" == "glass" ]] && gsettings reset-recursively org.gnome.shell.extensions.dash-to-dock
+[[ "$SCENARIO" == glass* ]] && gsettings reset-recursively org.gnome.shell.extensions.dash-to-dock
+# Floating dock (Settings > Ubuntu Desktop > Dock > Panel mode off).
+[[ "$SCENARIO" == "glassfloat" ]] && gsettings set org.gnome.shell.extensions.dash-to-dock extend-height false
 # Configure through the real CLI, exactly as a user would.
 "$REPO/bin/neowallpaperlive" set "$VIDEO" >/dev/null
 
@@ -121,11 +123,13 @@ case "$SCENARIO" in
              STEPS=(s1 "ov-show:Main.overview.show(); 'ok'" "to-grid:$AG" "ag-on:$WSW"
                     "video-off!neowallpaperlive exit" "ag-off:$WSW"
                     "video-on!neowallpaperlive start" "ag-on2:$WSW" "ov-hide:Main.overview.hide(); 'ok'") ;;
-    # Frosted glass: the top bar and the Ubuntu Dock get a Shell.BlurEffect and
-    # a translucent tint. "g" reports, per target, whether the effect is
-    # attached and enabled; "dock" shows the dock's own transparency settings,
-    # which glass must set while on and restore exactly when off.
-    glass) GINFO="const bg=a=>{const s=[a];while(s.length){const x=s.pop(); if(x.name==='dashtodockBox') return x; s.push(...x.get_children());} return null;}; JSON.stringify([Main.layoutManager.panelBox, ...Main.layoutManager.uiGroup.get_children().filter(a=>a.name==='dashtodockContainer').map(bg)].filter(Boolean).map(a=>{const e=a.get_effect('nwl-glass'); return [a.name||a.style_class, e?e.enabled:null, e?e.radius:null, e?e.brightness:null, a===Main.layoutManager.panelBox ? 'cls='+Main.panel.has_style_class_name('nwl-glass')+' alpha='+Main.panel.get_theme_node().get_background_color().alpha : (a.get_style()||'').slice(0,34)]})).concat(' docks='+Main.layoutManager.uiGroup.get_children().filter(a=>a.name==='dashtodockContainer').length)"
+    # Frosted glass: the top bar gets a Shell.BlurEffect and the Ubuntu Dock a
+    # backdrop with a rounded blur, both with a translucent tint. "g" reports,
+    # per target, whether the effect is attached and enabled; "dock" shows the
+    # dock's own transparency settings, which glass must set while on and
+    # restore exactly when off.
+    glass|glassfloat)
+           GINFO="const bg=a=>{const s=[a];while(s.length){const x=s.pop(); if(x.name==='dashtodockBox') return x; s.push(...x.get_children());} return null;}; JSON.stringify([Main.layoutManager.panelBox, ...Main.layoutManager.uiGroup.get_children().filter(a=>a.name==='dashtodockContainer').map(bg)].filter(Boolean).map(a=>{const t=a.name==='dashtodockBox' ? a.get_children().find(c=>c.name==='nwl-glass-backdrop') : a; const e=t?.get_effect('nwl-glass'); return [a.name||a.style_class, e?e.enabled:null, e?e.radius:null, e?e.brightness:null, a===Main.layoutManager.panelBox ? 'cls='+Main.panel.has_style_class_name('nwl-glass')+' alpha='+Main.panel.get_theme_node().get_background_color().alpha : (a.get_style()||'').slice(0,34)]})).concat(' docks='+Main.layoutManager.uiGroup.get_children().filter(a=>a.name==='dashtodockContainer').length)"
            DOCKS="const g=new Gio.Settings({schema_id:'org.gnome.shell.extensions.dash-to-dock'}); g.get_string('transparency-mode')+' '+g.get_double('background-opacity').toFixed(2)"
            GRID="Main.overview._overview._controls._stateAdjustment.value = 2; 'app grid'"
            # White bars with gaps, laid under the top bar (x 0-480) and under the
@@ -133,19 +137,13 @@ case "$SCENARIO" in
            # became translucent keeps them sharp, which is how "tinted but not
            # blurred" gets caught.
            STRIPES="const G=Main.layoutManager.uiGroup; const St=G.constructor; const dock=G.get_children().find(a=>a.name==='dashtodockContainer' && a.get_n_children()>0); const pb=Main.layoutManager.panelBox; const mk=(x,y,w,h,below)=>{const a=new St({x,y,width:w,height:h,style:'background-color:#ffffff;'}); G.add_child(a); G.set_child_below_sibling(a, below); return a;}; for(let i=0;i<30;i++) mk(i*16,0,8,40,pb); for(let i=0;i<38;i++) mk(0,320+i*16,70,8,dock); 'stripes under bar and dock'"
-           DOCKS="const g=new Gio.Settings({schema_id:'org.gnome.shell.extensions.dash-to-dock'}); g.get_string('transparency-mode')+' '+g.get_double('background-opacity').toFixed(2)"
-           GRID="Main.overview._overview._controls._stateAdjustment.value = 2; 'app grid'"
-           # White bars with gaps, laid under the top bar (x 0-480) and under the
-           # dock (y 320-930). A real blur flattens them; a bar that merely
-           # became translucent keeps them sharp, which is how "tinted but not
-           # blurred" gets caught.
-           STRIPES="const G=Main.layoutManager.uiGroup; const St=G.constructor; const dock=G.get_children().find(a=>a.name==='dashtodockContainer' && a.get_n_children()>0); const pb=Main.layoutManager.panelBox; const mk=(x,y,w,h,below)=>{const a=new St({x,y,width:w,height:h,style:'background-color:#ffffff;'}); G.add_child(a); G.set_child_below_sibling(a, below); return a;}; for(let i=0;i<30;i++) mk(i*16,0,8,40,pb); for(let i=0;i<38;i++) mk(0,320+i*16,70,8,dock); 'stripes under bar and dock'"
-           TREE="const out=[]; const walk=(a,d)=>{ out.push('  '.repeat(d)+a.constructor.name+' name='+a.name+' cls='+(a.style_class??'')+' '+Math.round(a.width)+'x'+Math.round(a.height)+' hasfn='+(typeof a.has_style_class_name)); a.get_children().forEach(c=>walk(c,d+1)); }; Main.layoutManager.uiGroup.get_children().filter(a=>a.name==='dashtodockContainer').forEach(a=>walk(a,0)); GLib.file_set_contents('/tmp/claude-1000/-home-uzhi-gh-repositories-neo-wallpaper-live/375efdb6-2fc2-4e67-af16-8880db5cff34/scratchpad/tree.txt', out.join(' ## ')); 'tree '+out.length"
            # Detail left in the stripes (std-dev of the green channel) inside the
            # top bar and inside the dock, measured on the latest screenshot.
            MEASURE="echo panel=\$(gjs -m $T/contrast.js \$(ls -t $OUT/*.png | head -1) 100 6 280 20) dock=\$(gjs -m $T/contrast.js \$(ls -t $OUT/*.png | head -1) 6 400 54 460)"
            # Is Mutter still clipping its redraws? (Clutter draw flag 2 = off.)
            FLAGS="const [,w]=imports.gi.Clutter.get_debug_flags(); 'draw='+w"
+           ;;&
+    glass)
            STEPS=(base "f-base:$FLAGS" "stripes:$STRIPES" "dock:$DOCKS" "g0:$GINFO" off0 "m-off!$MEASURE"
                   "glass-on!neowallpaperlive glass on" on1 "g1:$GINFO" "dock-on:$DOCKS" "m-on!$MEASURE" "f-on:$FLAGS"
                   "redraw-clipped!neowallpaperlive glass redraw clipped" "f-clipped:$FLAGS"
@@ -159,6 +157,27 @@ case "$SCENARIO" in
                   "ext-off!gnome-extensions disable $UUID" "dock-ext-off!gsettings get org.gnome.shell.extensions.dash-to-dock transparency-mode"
                   "ext-on!gnome-extensions enable $UUID" w1 w2 "g6:$GINFO" "dock-ext-on:$DOCKS" "f-ext:$FLAGS"
                   "glass-off!neowallpaperlive glass off" off "g5:$GINFO" "dock-off:$DOCKS" "f-off:$FLAGS") ;;
+    # Panel mode off: the dock is a rounded pill inset from the screen edge,
+    # and the blur must cover the pill and nothing else. "geo" writes the
+    # dock's visible background (x y w h corner-radius) to dock.geo and
+    # compares the backdrop with it. "shape" measures the latest screenshot:
+    # corners = change since glass was off just outside each rounded corner
+    # (none expected), margin = detail left in the bars between the screen
+    # edge and the pill (stays sharp), inside = detail left in the bars inside
+    # the pill, left of the icons (flattened by the blur).
+    glassfloat)
+           # A solid floor under the dock's area, beneath the bars, so the moving
+           # test video cannot show through the gaps and pass for a change.
+           CANVAS="const G=Main.layoutManager.uiGroup; const dock=G.get_children().find(a=>a.name==='dashtodockContainer' && a.get_n_children()>0); const a=new (G.constructor)({x:0,y:300,width:120,height:660,style:'background-color:#2060c0;'}); G.add_child(a); G.set_child_below_sibling(a, dock); 'canvas'"
+           GEO="const c=Main.layoutManager.uiGroup.get_children().find(a=>a.name==='dashtodockContainer'&&a.get_n_children()>0); const f=(r,t)=>{const s=[r];while(s.length){const x=s.pop(); if(t(x)) return x; s.push(...x.get_children());} return null;}; const bg=f(c,a=>a.has_style_class_name?.('dash-background')); const bds=[]; const w=a=>{if(a.name==='nwl-glass-backdrop') bds.push(a); a.get_children().forEach(w);}; w(c); const ex=a=>{const r=a.get_transformed_extents(); return [r.get_x(),r.get_y(),r.get_width(),r.get_height()].map(Math.round);}; const r=bg.get_theme_node().get_border_radius(0); GLib.file_set_contents('$OUT/dock.geo', ex(bg).concat([r]).join(' ')); 'bg='+ex(bg).join(',')+' r='+r+' backdrops='+bds.length+' backdrop='+(bds.length?ex(bds[0]).join(','):'none')"
+           SHAPE="read x y w h r < $OUT/dock.geo; off=\$(ls $OUT/*-off0.png); cur=\$(ls -t $OUT/*.png | head -1); s=4; d() { gjs $T/imgdiff.js \$off \$cur \$1 \$2 \$s \$s; }; echo corners=\$(d \$x \$y),\$(d \$((x+w-s)) \$y),\$(d \$((x+w-s)) \$((y+h-s))),\$(d \$x \$((y+h-s))) margin=\$(gjs -m $T/contrast.js \$cur 0 \$((y+r)) \$x \$((h-2*r))) inside=\$(gjs -m $T/contrast.js \$cur \$((x+2)) \$((y+r)) 6 \$((h-2*r)))"
+           STEPS=(base "canvas:$CANVAS" "stripes:$STRIPES" "geo0:$GEO" off0 "m-off!$SHAPE"
+                  "glass-on!neowallpaperlive glass on" on1 "g1:$GINFO" "geo1:$GEO" "m-on!$SHAPE"
+                  "blur0!neowallpaperlive glass blur 0" blur0 "m-b0!$SHAPE"
+                  "blur40!neowallpaperlive glass blur 40" blur40 "m-b40!$SHAPE"
+                  "panel-on!gsettings set org.gnome.shell.extensions.dash-to-dock extend-height true" panel "g-panel:$GINFO" "geo-panel:$GEO"
+                  "panel-off!gsettings set org.gnome.shell.extensions.dash-to-dock extend-height false" float "g-float:$GINFO" "geo2:$GEO" "m-back!$SHAPE"
+                  "glass-off!neowallpaperlive glass off" off "g5:$GINFO" "geo-off:$GEO") ;;
     *) echo "unknown scenario: $SCENARIO"; exit 2 ;;
 esac
 printf '%s\n' "${STEPS[@]}" > "$T/steps.txt"

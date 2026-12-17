@@ -89,7 +89,7 @@ Good to know:
 
 - Changes apply at once, no logout needed. (The first time, log out and back in after installing, like any update.)
 - It works on the top bar and on the dock. Application title bars are not touched.
-- It is built for Ubuntu's default dock: full height, on the left. A floating dock shows a blurred rectangle around itself.
+- It is built for Ubuntu's dock on the left, full height or floating (Panel mode off): the blur follows the dock's own shape and rounded corners.
 - The top bar goes back to plain while the overview (Activities) is open.
 - With glass on, the whole screen is redrawn on every change. That is what stops dark squares flickering around hovered icons. It costs some GPU; if you prefer, `neowallpaperlive glass redraw clipped` redraws less, but the squares can come back. `neowallpaperlive glass redraw full` goes back to the default.
 - If you change the dock's own transparency while glass is on, `glass off` restores the values it had before glass was turned on.

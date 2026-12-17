@@ -11,7 +11,7 @@ set -uo pipefail
 T="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 OUTDIR="$T/out/regression"
 SCENARIOS=("$@")
-[[ ${#SCENARIOS[@]} -eq 0 ]] && SCENARIOS=(smoke soak autopause pin sleep switch geom appgrid glass)
+[[ ${#SCENARIOS[@]} -eq 0 ]] && SCENARIOS=(smoke soak autopause pin sleep switch geom appgrid glass glassfloat)
 
 rm -rf "$OUTDIR"; mkdir -p "$OUTDIR"
 
@@ -116,16 +116,17 @@ for sc in scenarios:
     log = os.path.join(outdir, f"{sc}.log")
     bad = []
     if os.path.exists(log):
-        # The glass scenario also runs the real Ubuntu Dock, which logs its own
+        # The glass scenarios also run the real Ubuntu Dock, which logs its own
         # "widget is not in the stage" criticals while it starts up. Those are
         # not ours; what glass is answerable for is everything after it turns on.
-        started = sc != "glass"
+        glassy = sc.startswith("glass")
+        started = not glassy
         for line in open(log, errors="replace"):
             if "[NeoWallpaperLive] glass on" in line:
                 started = True
             if started and re.search(r"JS ERROR|CRITICAL", line) and not any(a in line for a in LOG_ALLOW):
                 bad.append(line.strip())
-    check(sc, "no JS errors or criticals" + (" once glass is on" if sc == "glass" else ""),
+    check(sc, "no JS errors or criticals" + (" once glass is on" if glassy else ""),
           not bad, bad[0][:90] if bad else "")
 
     playing = [x for x in r if x["playing"] == "True"]
@@ -293,6 +294,48 @@ for sc in scenarios:
         check(sc, "glass off: effects removed and the bar is solid again",
               bool(p5 and d5) and p5[1] is None and d5[1] is None and tint(p5) == (False, 255), f"{p5} {d5}")
         check(sc, "glass off: the dock is exactly as it was", settings("dock-off") == "DEFAULT 0.80", settings("dock-off"))
+        check(sc, "glass never warns", "glass:" not in open(log, errors="replace").read().replace("[NeoWallpaperLive] glass on", "").replace("[NeoWallpaperLive] glass off", "") if os.path.exists(log) else True)
+
+    if sc == "glassfloat":
+        def note(step):
+            return by_step.get(step, {}).get("note", "")
+        def geo(step):
+            """(dock background extents, corner radius, backdrop count, backdrop extents)."""
+            m = re.search(r"bg=([\d,-]+) r=(\d+) backdrops=(\d+) backdrop=([\d,-]+|none)", note(step))
+            return (m.group(1), int(m.group(2)), int(m.group(3)), m.group(4)) if m else (None, None, None, None)
+        def dock_effect(step):
+            m = re.match(r"(\[.*\]) docks=", note(step))
+            return {t[0]: t for t in json.loads(m.group(1))}.get("dashtodockBox") if m else None
+        def shape(step):
+            m = re.search(r"corners=([\d.,]+) margin=([\d.]+) inside=([\d.]+)", note(step))
+            return ([float(c) for c in m.group(1).split(",")], float(m.group(2)), float(m.group(3))) if m else (None, None, None)
+
+        bg0, r0, n0, _ = geo("geo0")
+        check(sc, "Panel mode off: the dock is a rounded pill", r0 is not None and r0 > 0, f"r={r0}")
+        check(sc, "no backdrop while glass is off", n0 == 0, f"backdrops={n0}")
+        d1 = dock_effect("g1")
+        check(sc, "glass on: the dock is blurred", bool(d1) and d1[1] is True and d1[2] == 40, f"{d1}")
+        _, margin_off, _ = shape("m-off")
+        _, _, inside_b0 = shape("m-b0")
+        check(sc, "radius 0 leaves the bars visible inside the pill (control)",
+              inside_b0 is not None and inside_b0 > 20, f"inside={inside_b0}")
+        for g, m in (("geo1", "m-on"), ("geo2", "m-back")):
+            bg, _, n, back = geo(g)
+            check(sc, f"one backdrop, exactly on the pill ({g})", n == 1 and back == bg, f"bg={bg} backdrop={back} n={n}")
+            corners, margin, inside = shape(m)
+            check(sc, f"nothing changes outside the rounded corners ({m})",
+                  corners is not None and max(corners) < 1, f"{corners}")
+            check(sc, f"the margin beside the pill stays sharp ({m})",
+                  margin is not None and margin_off and margin > 0.9 * margin_off, f"{margin_off} -> {margin}")
+            check(sc, f"the bars inside the pill are flattened ({m})",
+                  inside is not None and inside_b0 and inside < 0.2 * inside_b0, f"{inside_b0} -> {inside}")
+        bgp, rp, np_, backp = geo("geo-panel")
+        dp = dock_effect("g-panel")
+        check(sc, "Panel mode on: the backdrop follows the full-height dock",
+              rp == 0 and np_ == 1 and backp == bgp and bool(dp) and dp[1] is True, f"bg={bgp} r={rp} backdrop={backp} {dp}")
+        _, _, n_off, _ = geo("geo-off")
+        d5 = dock_effect("g5")
+        check(sc, "glass off: the backdrop is gone", n_off == 0 and bool(d5) and d5[1] is None, f"backdrops={n_off} {d5}")
         check(sc, "glass never warns", "glass:" not in open(log, errors="replace").read().replace("[NeoWallpaperLive] glass on", "").replace("[NeoWallpaperLive] glass off", "") if os.path.exists(log) else True)
 
     if sc == "switch":

@@ -6,8 +6,15 @@
 // (including our live video clones) and any window passing behind -- and then
 // paints the actor on top, so a translucent panel turns into frosted glass.
 //
-// Nothing here touches layout: it only attaches an effect and tints the
-// background. The top bar is tinted with a small generated stylesheet (the
+// The top bar takes the shell's effect directly. The dock does not: its dash is
+// always painted offscreen, so a BACKGROUND blur anywhere inside it reads an
+// empty buffer, and the box around the dash is a plain rectangle, while the
+// dock with Panel mode off is a rounded pill with a margin. So the dock gets a
+// backdrop: an empty actor at the bottom of that box, kept exactly on the
+// dock's visible background, carrying a blur that follows its rounded corners
+// (roundblur.js). Nothing else touches layout: the backdrop asks for no size.
+//
+// The top bar is tinted with a small generated stylesheet (the
 // overview rewrites Main.panel's inline style on every open and close, so an
 // inline style would not survive it). The dock owns its own background style
 // -- its theme manager rewrites it whenever anything changes -- so the dock is
@@ -29,12 +36,15 @@
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
+import GObject from 'gi://GObject';
+import Meta from 'gi://Meta';
 import Shell from 'gi://Shell';
 import St from 'gi://St';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {log, logWarn} from './constants.js';
+import {RoundedBlurEffect} from './roundblur.js';
 
 const EFFECT = 'nwl-glass';
 const NO_CLIPPED_REDRAWS = Clutter.DrawDebugFlag.DISABLE_CLIPPED_REDRAWS;
@@ -44,33 +54,61 @@ const NO_CLIPPED_REDRAWS = Clutter.DrawDebugFlag.DISABLE_CLIPPED_REDRAWS;
 const panelHolder = () => Main.layoutManager.panelBox;
 const DOCK_SCHEMA = 'org.gnome.shell.extensions.dash-to-dock';
 const DOCK_CONTAINER = 'dashtodockContainer';
-// Same story as the top bar: measured on GNOME 50, a BACKGROUND-mode blur on
-// the dock's visible background (or on its dash) does nothing, but on the
-// box around the dash it blurs the whole dock strip, and that box slides in
-// and out with the dock.
+// The box around the dash: it slides in and out with the dock and is painted
+// directly, unlike the dash (Ubuntu Dock sets offscreen_redirect ALWAYS on it,
+// which is why a BACKGROUND blur inside the dash does nothing).
 const DOCK_BOX = 'dashtodockBox';
+// The dock's visible background, rounded when Panel mode is off.
+const DOCK_BACKGROUND_CLASS = 'dash-background';
+const BACKDROP = 'nwl-glass-backdrop';
 const PANEL_CLASS = 'nwl-glass';
 // The dock's own dark theme colour; the bar is tinted the same so the two
 // read as one material.
 const TINT = '56, 56, 59';
 
-function findDockBox(root) {
+function findActor(root, test) {
     const stack = [root];
     while (stack.length > 0) {
         const actor = stack.pop();
-        if (actor.name === DOCK_BOX)
+        if (test(actor))
             return actor;
         stack.push(...actor.get_children());
     }
     return null;
 }
 
+const findDockBox = root => findActor(root, a => a.name === DOCK_BOX);
+
+// Gives the actor the allocation of `source`, a descendant of the actor's
+// parent, in the parent's coordinates. Constraints do not change preferred
+// sizes, so the actor still asks its parent for nothing.
+const FollowConstraint = GObject.registerClass(
+class FollowConstraint extends Clutter.Constraint {
+    _init(source) {
+        super._init();
+        this._source = source;
+    }
+
+    vfunc_update_allocation(actor, box) {
+        const parent = actor.get_parent();
+        let x = 0, y = 0;
+        for (let a = this._source; a && a !== parent; a = a.get_parent()) {
+            const b = a.get_allocation_box();
+            x += b.x1;
+            y += b.y1;
+        }
+        const b = this._source.get_allocation_box();
+        box.init_rect(x, y, b.x2 - b.x1, b.y2 - b.y1);
+    }
+});
+
 export class Glass {
     /** @param {Gio.Settings} settings the extension's own settings */
     constructor(settings) {
         this._settings = settings;
         this._active = false;
-        this._targets = new Map();   // actor -> {effect, destroyId}
+        this._targets = new Map();   // the top bar's holder -> {effect, destroyId}
+        this._docks = new Map();     // dashtodockBox -> {backdrop, effect, laterId}
         this._signals = [];          // [object, id]
         this._idleIds = new Set();
         this._styleFile = null;      // the generated stylesheet currently loaded
@@ -100,15 +138,10 @@ export class Glass {
     }
 
     describe() {
-        let docks = 0;
-        for (const actor of this._targets.keys()) {
-            if (actor !== panelHolder())
-                docks++;
-        }
         return {
             active: this._active,
             panel: this._targets.has(panelHolder()),
-            docks,
+            docks: this._docks.size,
             dockTint: this._dockSettings !== null,
             fullRedraw: this._ownsRedrawFlag,
         };
@@ -137,6 +170,8 @@ export class Glass {
 
         for (const {effect} of this._targets.values())
             this._configure(effect, cfg);
+        for (const {effect} of this._docks.values())
+            this._configureDock(effect, cfg);
 
         this._attach(panelHolder());
         this._setPanelBlur(!Main.overview.visible);
@@ -177,6 +212,14 @@ export class Glass {
         const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
         effect.set({
             mode: Shell.BlurMode.BACKGROUND,
+            radius: Math.round(cfg.radius * scale),
+            brightness: cfg.brightness,
+        });
+    }
+
+    _configureDock(effect, cfg) {
+        const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+        effect.configure({
             radius: Math.round(cfg.radius * scale),
             brightness: cfg.brightness,
         });
@@ -253,10 +296,8 @@ export class Glass {
         if (actor.name !== DOCK_CONTAINER || !this._active)
             return;
         const box = findDockBox(actor);
-        if (box) {
-            this._attach(box);
+        if (box && this._attachDock(box))
             return;
-        }
         // Not there yet: the dash may still be assembling itself, or this is one
         // of the empty bins the dock's theme manager adds under the same name
         // for a moment to read its colours (they are gone again by the time we
@@ -267,13 +308,62 @@ export class Glass {
             if (!this._active || !actor.get_parent())
                 return GLib.SOURCE_REMOVE;
             const late = findDockBox(actor);
-            if (late)
-                this._attach(late);
-            else
+            if (!late || !this._attachDock(late))
                 logWarn('glass: dock has no box to blur');
             return GLib.SOURCE_REMOVE;
         });
         this._idleIds.add(id);
+    }
+
+    // Put a blurred backdrop at the bottom of the dock's box, on the dock's
+    // visible background. Returns false if the dock is not built far enough.
+    _attachDock(box) {
+        if (this._docks.has(box))
+            return true;
+        const background = findActor(box, a => a.has_style_class_name?.(DOCK_BACKGROUND_CLASS));
+        if (!background)
+            return false;
+
+        const backdrop = new St.Widget({name: BACKDROP});
+        backdrop.add_constraint(new FollowConstraint(background));
+        const effect = new RoundedBlurEffect({name: EFFECT});
+        this._configureDock(effect, this._config());
+        backdrop.add_effect_with_name(EFFECT, effect);
+        box.insert_child_at_index(backdrop, 0);
+
+        const entry = {backdrop, effect, laterId: 0};
+        this._docks.set(box, entry);
+
+        const syncCorners = () => {
+            const node = background.peek_theme_node();
+            if (node)
+                effect.configure({corners: [0, 1, 2, 3].map(c => node.get_border_radius(c))});
+        };
+        syncCorners();
+        // The backdrop is laid out before the dash, so it reads the dock's
+        // background from the previous layout; when that changes (an icon
+        // added, Panel mode toggled), follow it once more before the redraw.
+        const laters = global.compositor.get_laters();
+        background.connectObject(
+            'style-changed', syncCorners,
+            'notify::allocation', () => {
+                if (entry.laterId)
+                    return;
+                entry.laterId = laters.add(Meta.LaterType.BEFORE_REDRAW, () => {
+                    entry.laterId = 0;
+                    backdrop.queue_relayout();
+                    return GLib.SOURCE_REMOVE;
+                });
+            },
+            backdrop);
+        backdrop.connect('destroy', () => {
+            if (entry.laterId)
+                laters.remove(entry.laterId);
+            entry.laterId = 0;
+            if (this._docks.get(box) === entry)
+                this._docks.delete(box);
+        });
+        return true;
     }
 
     _getDockSettings() {
@@ -337,6 +427,9 @@ export class Glass {
 
         for (const actor of [...this._targets.keys()])
             this._detach(actor);
+        for (const {backdrop} of [...this._docks.values()])
+            backdrop.destroy();
+        this._docks.clear();
 
         this._releaseRedraw();
         this._untintPanel();

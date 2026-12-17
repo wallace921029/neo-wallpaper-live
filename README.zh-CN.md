@@ -89,7 +89,7 @@ neowallpaperlive glass brightness 0.8     # 模糊后画面的亮度：0 到 1�
 
 - 修改立即生效，不用注销。（第一次安装后，和任何更新一样，需要注销再登录。）
 - 只作用于顶栏和 Dock，不包括应用自己的标题栏。
-- 针对 Ubuntu 默认的 Dock 设计：满高、靠左。悬浮式 Dock 周围会露出一块模糊的矩形。
+- 针对 Ubuntu 靠左的 Dock 设计，满高和悬浮式（关掉 Panel mode）都支持：模糊区域跟着 Dock 自己的形状和圆角走。
 - 打开概览（活动）时，顶栏会恢复成普通样子。
 - 开着磨砂时，每次变化都会整屏重画，这样才不会在悬停图标时周围闪深色方块。代价是多占一些 GPU；如果你愿意，`neowallpaperlive glass redraw clipped` 会少重画一些，但方块可能回来。`neowallpaperlive glass redraw full` 恢复默认。
 - 开着磨砂时如果你改了 Dock 自己的透明度设置，`glass off` 会还原成打开磨砂之前的值。

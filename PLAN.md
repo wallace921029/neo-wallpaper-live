@@ -60,7 +60,7 @@
   **应用抽屉**：这是 Blur my Shell 在 Ubuntu 26.04 上"所有应用消失"的触发点（它为模糊 Dock 强行提前计算布局，Ubuntu 打过补丁的 Shell 会把空网格算成每页 0 个图标，上游 #1159，修复 #1168）。我们从不读 allocation，应用抽屉在磨砂开着时图标和小桌面预览都完整（截图确认）。
   Dock 主题管理器会在 uiGroup 里短暂放同名的空 `dummy` 容器，按名字找 Dock 会撞上它们——空闲时再查一次，并只对仍在舞台上的容器报警。
   harness 新增 `glass` 场景（带真实 Ubuntu Dock）：24 条断言，含"半径 0 对照 / 半径 40 抹平"、概览让位、禁用再启用、关闭后 Dock 设置与原来完全一致。
-  **局限**：①只在无头虚拟显示器验证，真机 GPU 上每帧对 4K60 视频做模糊的开销未测；②只测了默认的"满高、靠左"Ubuntu Dock，悬浮式（`extend-height` 关）下模糊区域是 Dock 外围的矩形，圆角处会露出模糊的边；③`hwdec-current` 在本机无头环境里是 `no`（写磨砂代码之前就是），回归里"硬解"那条在这台机器上会失败，与磨砂无关；④应用自己的标题栏不在范围内。
+  **局限**：①只在无头虚拟显示器验证，真机 GPU 上每帧对 4K60 视频做模糊的开销未测；②~~悬浮式 Dock 下模糊区域是外围矩形~~，已由 T21 解决；③`hwdec-current` 在本机无头环境里是 `no`（写磨砂代码之前就是），回归里"硬解"那条在这台机器上会失败，与磨砂无关；④应用自己的标题栏不在范围内。
 
 - [x] **T19 · `install.sh` 按"全新电脑"自动装依赖，含硬解驱动**（2026-11-06，用户实机发现软解）
   实机现象：Intel Arc（Meteor Lake）机器上视频走 CPU 软解（`hwdec-current: no`，mpv 约 97% CPU）。根因：没装 VA-API 驱动 `intel-media-va-driver`（也没有 `vainfo`）。README 原来写"AMD / Intel 用 `mesa-va-drivers`（Ubuntu 默认已装）"——对 Intel 是错的（Intel 靠独立的 intel-media-driver），对 26.04 的 AMD 也过时（`mesa-va-drivers` 已无候选，Mesa 的 VA-API 在 `libgl1-mesa-dri` 里）。已改正。
@@ -74,6 +74,14 @@
   **做法**：磨砂开着时调用 `Clutter.add_debug_flags(0, DISABLE_CLIPPED_REDRAWS, 0)`，每次变化整屏重画；关闭、禁用扩展时精确还原，且只在标志原本没被别人设置时才动它。设置项 `glass-full-redraw`（默认开），`neowallpaperlive glass redraw full|clipped` 可退回。视频播放时壁纸本来就每帧整屏损坏，所以主要多出来的是"视频暂停（被窗口盖住）时悬停那一下"的整屏重画。
   harness 的 `glass` 场景用 `Clutter.get_debug_flags()` 读出标志：关闭时 0、开启 2、`redraw clipped` 回 0、`redraw full` 再 2、禁用再启用后 2、`glass off` 回 0，6 条断言。
   **待办**：①用户先在 Looking Glass 里手动打开该标志（`imports.gi.Clutter.add_debug_flags(null, imports.gi.Clutter.DrawDebugFlag.DISABLE_CLIPPED_REDRAWS, null)`）确认方块消失，再装新版；②确认后测整屏重画的 GPU 开销；③若方块没消失，说明假设不对，回到"读到的到底是什么"重新查（比如给顶栏和 dock 的模糊换成对模糊目标整体重绘，而不是全局禁用）。
+
+- [x] **T21 · 悬浮式 Dock（关掉 Panel mode）外围的"底色"**（2026-12-17，用户实机报告，Ubuntu 26.04）
+  现象：设置 → Ubuntu Desktop → Dock → 关掉 Panel mode 后，Dock 变成内缩 4px、圆角 18px 的胶囊，但磨砂仍铺满 `dashtodockBox` 整块矩形：胶囊左侧边距和四个圆角外露出一圈变暗、模糊的"底色"。
+  **为什么不能直接挂到胶囊上**：Ubuntu Dock 给 `#dash` 设了 `offscreen_redirect: ALWAYS`，dash 内的一切先画进离屏缓冲，`BACKGROUND` 模糊在里面读到的是空缓冲——这才是 T18 里"挂在 `.dash-background` 上不生效"的真正原因。而 `Shell.BlurEffect` 只会铺满演员的整个矩形，没有圆角。
+  **做法**：①在 `dashtodockBox` 最底层插一个空的背板（`nwl-glass-backdrop`），用自定义约束让它的分配恰好等于 `.dash-background`（首选尺寸为 0，不影响布局）；背板先于 dash 布局，读到的是上一次的尺寸，所以 `.dash-background` 的分配一变就在重绘前再排一次。②新模块 `modules/roundblur.js`：用 Shell 自己用的那几块积木（`Clutter.BlitNode` 拷出身后像素 → `Clutter.BlurNode` 模糊，大半径时同样降采样）自己拼一个背景模糊，最后经过一个带圆角 SDF 遮罩和亮度的 Cogl 管线画回去。圆角半径读 `.dash-background` 的主题节点（四角分别读），样式变化时跟着更新。满高模式下圆角为 0、背板等于整条 Dock，同一条路径。顶栏不变，仍用 `Shell.BlurEffect`。
+  同样半径下与 `Shell.BlurEffect` 的模糊强度一致：radius 6 时条纹剩余对比度都是 46.0（sigma = radius，不是 radius/2）。
+  harness 新增 `glassfloat` 场景（`extend-height=false`，Dock 下先垫一块纯色底，避免移动的测试视频干扰）：15 条断言——背板与胶囊完全重合；四个圆角外 4×4 像素与磨砂关闭时逐像素相同；胶囊左侧边距里的条纹保持清晰（79.5 → 79.5）；胶囊内条纹被抹平（52.0 → 1.7）；切到满高后背板跟着变成整条、切回悬浮后重新贴合；关闭后背板移除。原 `glass` 场景 30 条照常通过（Dock 75.0 → 0.5）。
+  **局限**：①只在无头虚拟显示器（缩放 1）验证，HiDPI / 分数缩放下的像素对齐、多显示器各自一个 Dock 的情况未实测；②真机 GPU 开销未测（Dock 只有 66×323，未降采样时与 Shell 的做法相同量级）；③Dock 尺寸变化（图标增减）时背板可能晚一帧跟上，无头截图里看不出。
 
 ## 第二梯队 / Tier 2 — 健壮性
 
